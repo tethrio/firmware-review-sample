@@ -78,7 +78,8 @@ one terminator byte.
 
 - `count=` with nothing after it gives `strlen(camBuf) - 7` = `SIZE_MAX`
   (`proofs/camera_parser.c short`: AddressSanitizer reports a negative-size memcpy). On the target
-  the copy runs off the end of RAM.
+  the copy keeps writing far past `tempData`; where it stops, and whether the controller then
+  faults or carries on with corrupted data, was not observed.
 - A 12-digit count overruns `tempData[10]` on the stack (`proofs/camera_parser.c digits`).
 
 `atoi()` then accepts any garbage without reporting an error. Its behaviour is undefined when the
@@ -109,13 +110,15 @@ separate branch that resets the counter and triggers directly, and computes the 
 faulting.
 
 - `intCount` zero, `encoderPPR` non-zero: the remainder evaluates to `enc_cnt`, which is never 0
-  on that path, so the camera is triggered only when the counter wraps at `maxCnt` (about 4.29
-  billion pulses). In practice the trigger stops and nothing is counted, with no error shown.
+  on that path, so the camera is triggered only when the counter wraps at `maxCnt`
+  (4,294,967,000 pulses at the default 500 PPR, and close to that for any PPR the menu offers;
+  values read from flash are not range-checked, so a corrupted PPR can give a different wrap). In practice the trigger stops and nothing is counted, with no error shown.
 - `encoderPPR` zero: `maxCnt` becomes 0, the wrap branch is taken on every pulse, and the camera is
   triggered on every encoder pulse instead of once per compartment.
 
-Either way the count is wrong without any warning. With the trap enabled, the same settings would
-fault inside the interrupt.
+Either way the count is wrong without any warning. With the trap enabled, a zero `dpr` or
+`encoderPPR` would fault in `main()` when `intCount` and `maxCnt` are computed at start-up, and a
+zero `intCount` from a zero numerator would fault in the interrupt on the first remainder.
 
 **Fix:** range-check every setting when it is entered and when it is read from flash, and refuse
 values that make `intCount` zero.
@@ -128,11 +131,16 @@ loop, but none is `volatile`, so the compiler may keep a stale copy in a registe
 storing the next byte, so a byte that arrives at that moment is lost or lands at a stale index.
 
 **Fix:** declare the shared variables `volatile`; let the interrupt own `rxTail1` and the main loop
-own `rxHead1`, and never reset both from the main loop. A 32-bit load or store of `enc_cnt` is
-atomic on this core, but the main loop's `enc_cnt = 0` can be lost against the interrupt's
-increment (a read-modify-write), so mask the interrupt briefly around the reset. `readCam` is a
-single flag, so two results that arrive before the main loop runs collapse into one; count them
-instead.
+own `rxHead1`, and never reset both from the main loop. The ring also cannot tell full from
+empty: after 128 unread bytes the tail catches the head and the buffer reads as empty.
+
+The main loop's `enc_cnt = 0` is a single 32-bit store and cannot interrupt the encoder ISR, so
+the reset itself is not lost. What is missing is ordering with the rest of the shared state: a
+trigger and a `readCam` flag raised just before the reset are still processed after it, and the
+menu rewrites `intCount` and `maxCnt` while the interrupt keeps using them. Mask the encoder
+interrupt while resetting the count or applying new settings, so the interrupt always sees one
+consistent set. `readCam` is a single flag, so two results that arrive before the main loop runs
+collapse into one; count them instead.
 
 ### F5. Settings storage (Medium, source)
 
@@ -181,8 +189,9 @@ The Modbus RTU master in `Src/modbusRTU_485.c` is not called in this build, but 
 enable as is: `memcpy(modRcv, &modRes[3], modRes[2])` uses the byte count from the wire without
 checking it against the received length or the caller's buffer; the reply's slave address is not
 compared with the request; and `readBuffer()` reads immediately after transmitting, without waiting
-for a reply or a t3.5 gap. The header also defines variables (`Rx_data3`, `rxBuf`), which only links
-because the Makefile passes `-fcommon`.
+for a reply or a t3.5 gap. The header also defines `Rx_data3`, which only links because the Makefile
+passes `-fcommon`, and declares `rxBuf` as `static`, so each file that includes the header gets its
+own copy of the receive ring.
 
 **Fix:** if Modbus is needed, replace this file with a master that waits for t3.5, checks address,
 function, byte count and CRC, and copies at most the caller's buffer size. The open-source
