@@ -102,8 +102,8 @@ if (enc_cnt % intCount == 0) { /* trigger the camera */ }
 
 `dpr`, `camVision` and `encoderPPR` come from the keypad menu or from flash, and none is
 range-checked. The editor offers four digits for `encoderPPR` and three for `dpr` and `camVision`,
-and every field accepts 0. The digits are kept between edits, so the entry widths are a display
-limit rather than validation, and values read from flash are used as they are. A `dpr` of 0, or a `camVision * encoderPPR`
+and every field accepts 0. The digits are kept between edits, so the entry widths do not validate anything, and values read
+from flash are used as they are. A `dpr` of 0, or a `camVision * encoderPPR`
 smaller than `dpr` (integer division truncates to 0), makes `intCount` zero; an `encoderPPR` of 0 makes `maxCnt` a division by zero.
 In C both are undefined behaviour. What this build does follows from its instructions
 (`arm-none-eabi-objdump --disassemble=extProcessInterrupt`): the compiler folds the wrap into a
