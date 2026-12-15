@@ -103,9 +103,16 @@ if (enc_cnt % intCount == 0) { /* trigger the camera */ }
 `dpr`, `camVision` and `encoderPPR` come from the keypad menu or from flash, and none is
 range-checked. The editor offers four digits for `encoderPPR` and three for `dpr` and `camVision`,
 and every field accepts 0. The digits are kept between edits, so the entry widths do not validate anything, and values read
-from flash are used as they are. A `dpr` of 0, or a `camVision * encoderPPR`
-smaller than `dpr` (integer division truncates to 0), makes `intCount` zero; an `encoderPPR` of 0 makes `maxCnt` a division by zero.
-In C both are undefined behaviour. What this build does follows from its instructions
+from flash are used as they are. Two different things can go wrong:
+
+- A `camVision * encoderPPR` smaller than a non-zero `dpr` makes `intCount` 0 by ordinary integer
+  truncation, which is defined behaviour; the problem appears later, when the interrupt takes
+  `enc_cnt % 0`.
+- A `dpr` of 0 (for `intCount`) or an `encoderPPR` of 0 (for `maxCnt`) is a division by zero in the
+  settings calculation itself.
+
+Division or remainder by zero is undefined behaviour in C. The same calculations run at start-up
+and again whenever the menu saves new settings. What this build does follows from its instructions
 (`arm-none-eabi-objdump --disassemble=extProcessInterrupt`): the compiler folds the wrap into a
 separate branch that resets the counter and triggers directly, and computes the remainder with
 `UDIV` and `MLS`. The firmware does not set `DIV_0_TRP`, so `UDIV` by zero returns 0 instead of
@@ -119,7 +126,8 @@ faulting.
   triggered on every encoder pulse instead of once per compartment.
 
 Either way the count is wrong without any warning. With the trap enabled, a zero `dpr` or
-`encoderPPR` would fault in `main()` when `intCount` and `maxCnt` are computed at start-up, and a zero
+`encoderPPR` would fault in `main()` when `intCount` and `maxCnt` are computed, at start-up or on a
+menu save, and a zero
 `intCount` with a non-zero `dpr` would fault in the interrupt on the first pulse that takes the
 remainder path (every pulse except the wrap).
 
@@ -142,9 +150,10 @@ the reset itself is not lost. What is missing is ordering with the rest of the s
 trigger and a `readCam` flag raised just before the reset are still processed after it, and the
 menu rewrites `intCount` and `maxCnt` while the interrupt keeps using them. Mask the encoder
 interrupt while resetting the count or applying new settings, so the interrupt always sees one
-consistent set, and decide what happens to camera work already pending at that moment: for a
-count reset, clear `readCam` and discard the receive ring in the same masked section, so a frame
-from before the reset is not added after it. `readCam` is a single flag, so two results that arrive before the main loop runs
+consistent set. For a count reset, also decide what happens to camera data already on its way:
+mask the camera UART receive interrupt as well, clear `readCam` and discard the receive ring in
+the same section, and then ignore the next camera result if it may belong to a compartment that
+passed before the reset (for example, drop everything until the next encoder trigger). `readCam` is a single flag, so two results that arrive before the main loop runs
 collapse into one; count them instead.
 
 ### F5. Settings storage (Medium, source)
