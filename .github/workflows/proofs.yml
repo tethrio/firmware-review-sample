@@ -1,0 +1,20 @@
+name: proofs
+on: [push, pull_request]
+jobs:
+  asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cc -g -fsanitize=address proofs/camera_parser.c -o camera_parser
+      - name: Normal frame parses
+        run: ./camera_parser ok | grep -q "count 12"
+      - name: Each fault case is caught by AddressSanitizer
+        run: |
+          for mode in long digits short; do
+            if ./camera_parser "$mode" 2>asan.log; then
+              echo "expected AddressSanitizer to stop '$mode'"; exit 1
+            fi
+            grep -q "ERROR: AddressSanitizer" asan.log
+            echo "$mode: $(grep -m1 'ERROR: AddressSanitizer' asan.log | sed 's/.*AddressSanitizer: //')"
+          done
