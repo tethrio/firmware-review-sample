@@ -24,7 +24,7 @@ code and, for F3, the compiled instructions, but was not executed.
 |---|---|---|---|
 | F1 | Camera receive copies up to 127 bytes into a 20-byte buffer | High | reproduced on host |
 | F2 | `count=` parsing copies the wrong length: underflow on a short frame, overrun on a long number | High | reproduced on host |
-| F3 | A zero setting divides by zero in the settings calculation (start-up and menu save) and in the encoder interrupt: the camera trigger stops, or fires on every pulse | High | source and disassembly |
+| F3 | A zero setting can divide by zero in the settings calculation (start-up and menu save) or on the encoder interrupt's remainder path, depending on which setting is zero: the camera trigger stops, or fires on every pulse | High | source and disassembly |
 | F4 | Variables shared with interrupts are not `volatile`, and the receive buffer is reset while the interrupt may be writing | Medium | source |
 | F5 | Settings in flash have no integrity check; a power cut during a save can lose the settings or leave a mix of old and partly written values | Medium | source |
 | F6 | A UART error stops camera reception until the next reset | Medium | source |
@@ -153,11 +153,12 @@ interrupt while resetting the count or applying new settings, so the interrupt a
 consistent set. For a count reset, also decide what happens to camera data already on its way. Masking the
 receive interrupt and clearing `readCam` and the ring is not enough: a response to the last
 trigger before the reset can still arrive after the first trigger that follows it, and nothing
-in it says which trigger it answers. Quiesce the camera transaction first: stop issuing
-triggers, wait until the camera has answered or a response timeout has passed, then clear the
-UART (including its overrun flag) and the parser state, and resume with a fresh trigger. If the
-camera protocol carries a request or sequence number, match each response to its trigger
-instead. `readCam` is a single flag, so two results that arrive before the main loop runs
+in it says which trigger it answers. If the camera protocol carries a request or sequence
+number, match each response to its trigger; that is the robust fix. Otherwise quiesce the camera
+transaction first: stop issuing triggers and wait until the camera has answered. A response
+timeout is enough only if the camera's documentation guarantees no reply can come after it, or
+if the camera is actively reset or resynchronised at that point. Then clear the UART (including
+its overrun flag) and the parser state, and resume with a fresh trigger. `readCam` is a single flag, so two results that arrive before the main loop runs
 collapse into one; count them instead.
 
 ### F5. Settings storage (Medium, source)
