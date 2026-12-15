@@ -78,8 +78,8 @@ one terminator byte.
 
 - `count=` with nothing after it gives `strlen(camBuf) - 7` = `SIZE_MAX`
   (`proofs/camera_parser.c short`: AddressSanitizer reports a negative-size memcpy). On the target
-  the copy keeps writing far past `tempData`; where it stops, and whether the controller then
-  faults or carries on with corrupted data, was not observed.
+  this requests a copy of about 4 GB into a 10-byte buffer; what the controller does after that
+  is undefined and was not observed.
 - A 12-digit count overruns `tempData[10]` on the stack (`proofs/camera_parser.c digits`).
 
 `atoi()` then accepts any garbage without reporting an error. Its behaviour is undefined when the
@@ -100,9 +100,11 @@ if (enc_cnt >= maxCnt) enc_cnt = 0;
 if (enc_cnt % intCount == 0) { /* trigger the camera */ }
 ```
 
-`dpr`, `camVision` and `encoderPPR` come from the keypad menu (five digits each, so 0 is
-accepted) or from flash, and none is range-checked. A `dpr` of 0, or a `camVision * encoderPPR`
-smaller than `dpr`, makes `intCount` zero; an `encoderPPR` of 0 makes `maxCnt` a division by zero.
+`dpr`, `camVision` and `encoderPPR` come from the keypad menu or from flash, and none is
+range-checked. The editor offers four digits for `encoderPPR` and three for `dpr` and `camVision`,
+and every field accepts 0. The digits are kept between edits, so the entry widths are a display
+limit rather than validation, and values read from flash are used as they are. A `dpr` of 0, or a `camVision * encoderPPR`
+smaller than `dpr` (integer division truncates to 0), makes `intCount` zero; an `encoderPPR` of 0 makes `maxCnt` a division by zero.
 In C both are undefined behaviour. What this build does follows from its instructions
 (`arm-none-eabi-objdump --disassemble=extProcessInterrupt`): the compiler folds the wrap into a
 separate branch that resets the counter and triggers directly, and computes the remainder with
@@ -111,14 +113,15 @@ faulting.
 
 - `intCount` zero, `encoderPPR` non-zero: the remainder evaluates to `enc_cnt`, which is never 0
   on that path, so the camera is triggered only when the counter wraps at `maxCnt`
-  (4,294,967,000 pulses at the default 500 PPR, and close to that for any PPR the menu offers;
-  values read from flash are not range-checked, so a corrupted PPR can give a different wrap). In practice the trigger stops and nothing is counted, with no error shown.
+  (4,294,967,000 pulses at the default 500 PPR, and between 4,294,957,674 and 4,294,967,295 for
+  any four-digit PPR from 1 to 9,999). In practice the trigger stops and nothing is counted, with no error shown.
 - `encoderPPR` zero: `maxCnt` becomes 0, the wrap branch is taken on every pulse, and the camera is
   triggered on every encoder pulse instead of once per compartment.
 
 Either way the count is wrong without any warning. With the trap enabled, a zero `dpr` or
-`encoderPPR` would fault in `main()` when `intCount` and `maxCnt` are computed at start-up, and a
-zero `intCount` from a zero numerator would fault in the interrupt on the first remainder.
+`encoderPPR` would fault in `main()` when `intCount` and `maxCnt` are computed at start-up, and a zero
+`intCount` with a non-zero `dpr` would fault in the interrupt on the first pulse that takes the
+remainder path (every pulse except the wrap).
 
 **Fix:** range-check every setting when it is entered and when it is read from flash, and refuse
 values that make `intCount` zero.
@@ -139,7 +142,9 @@ the reset itself is not lost. What is missing is ordering with the rest of the s
 trigger and a `readCam` flag raised just before the reset are still processed after it, and the
 menu rewrites `intCount` and `maxCnt` while the interrupt keeps using them. Mask the encoder
 interrupt while resetting the count or applying new settings, so the interrupt always sees one
-consistent set. `readCam` is a single flag, so two results that arrive before the main loop runs
+consistent set, and decide what happens to camera work already pending at that moment: for a
+count reset, clear `readCam` and discard the receive ring in the same masked section, so a frame
+from before the reset is not added after it. `readCam` is a single flag, so two results that arrive before the main loop runs
 collapse into one; count them instead.
 
 ### F5. Settings storage (Medium, source)
