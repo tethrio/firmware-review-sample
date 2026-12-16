@@ -14,3 +14,5 @@ A client review follows the same format, under NDA, on the client's code and, wh
 hardware, with bench reproduction instead of host proofs.
 
 Contact: connect@tethrio.com, https://tethrio.com
+
+Follow Tethrio on [LinkedIn](https://www.linkedin.com/company/145337401/).
